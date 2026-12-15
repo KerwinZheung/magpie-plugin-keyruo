@@ -1,0 +1,53 @@
+{
+  "name": "magpie-plugin-keyruo",
+  "version": "0.1.1",
+  "description": "Magpie Keyruo provider with direct Telegram daily check-in and redeem",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "checkin.mjs",
+    "contexts.mjs",
+    "test.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KerwinZheung/magpie-plugin-keyruo.git"
+  },
+  "homepage": "https://github.com/KerwinZheung/magpie-plugin-keyruo#readme",
+  "bugs": {
+    "url": "https://github.com/KerwinZheung/magpie-plugin-keyruo/issues"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "keyruo",
+    "telegram",
+    "checkin"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "teleproto": "^1.237.0"
+  },
+  "magpie": {
+    "name": "Keyruo",
+    "summary": {
+      "zh": "Keyruo 模型供应商与 Telegram 每日签到兑换码获取。",
+      "en": "Keyruo model provider and Telegram daily check-in."
+    },
+    "maxConcurrency": 5,
+    "options": {
+      "baseUrl": "https://api.keyruo.com/v1",
+      "siteApi": "https://keyruo.com/api/v1",
+      "contextWindow": 200000
+    }
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
