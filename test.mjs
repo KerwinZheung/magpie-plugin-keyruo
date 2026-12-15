@@ -2,9 +2,92 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { KeyruoPlugin } from "./index.mjs";
 import { parseReward } from "./checkin.mjs";
+import { browserMethod, isRedeem, isTelegram, runDaily, findReward } from "./browser.mjs";
+
+function flow() {
+  const calls = [];
+  const record = { save(v) { this.value = v; } };
+  const io = {
+    messages: async () => [],
+    button: async () => async () => { calls.push("click"); },
+    wait: async () => ({ points: 100, days: 1, code }),
+    redeem: async value => { assert.equal(value, code); calls.push("redeem"); return true; },
+  };
+  return { io, record, calls };
+}
+
+test("first method has no form and authorizes site then bot without claiming", async () => {
+  const first = (await KeyruoPlugin()).auth.methods[0];
+  assert.equal(first.type, "oauth");
+  assert.equal(first.prompts?.length ?? 0, 0);
+  const calls = [];
+  const method = browserMethod("https://api.keyruo.com/v1", {
+    key: () => "model-only",
+    open: async visible => ({ pages: () => [{}], newPage: async () => ({ bringToFront: async () => calls.push("front") }), close: async () => calls.push("close") }),
+    account: async () => { calls.push("web"); return "a".repeat(64); },
+    bot: async () => { calls.push("bot"); return "12345"; },
+  });
+  const auth = await method.authorize();
+  assert.equal(auth.method, "auto");
+  assert.equal(auth.opened, true);
+  const result = await auth.callback();
+  assert.equal(result.type, "success");
+  assert.deepEqual(Object.keys(result.metadata).sort(), ["botPeer", "webAccount", "webMode"]);
+  assert.deepEqual(calls, ["web", "front", "bot", "close"]);
+});
+
+test("cancel, missing model key and unverified bot fail without exposing diagnostic details", async () => {
+  const abort = new AbortController();
+  abort.abort();
+  let opened = 0;
+  const services = { key: () => "model-only", open: async () => { opened++; return { pages: () => [{}], newPage: async () => ({ bringToFront: async () => {} }), close: async () => {} }; }, account: async () => "a".repeat(64), bot: async () => { throw new Error("private details"); } };
+  const cancel = await browserMethod("", services).authorize({}, { signal: abort.signal });
+  assert.equal((await cancel.callback()).type, "failed");
+  const missing = await browserMethod("", { ...services, key: () => "" }).authorize();
+  assert.equal((await missing.callback()).type, "failed");
+  assert.equal(opened, 0);
+  const result = await (await browserMethod("", services).authorize()).callback();
+  assert.equal(result.type, "failed");
+  assert.doesNotMatch(result.error, /private details/);
+});
+
+test("only the official web origins and correct pages are accepted", () => {
+  assert.ok(isRedeem("https://keyruo.com/redeem"));
+  assert.ok(isTelegram("https://web.telegram.org/k/#@keyruobot"));
+  assert.ok(!isTelegram("https://web.telegram.org.example.test/k/"));
+  assert.ok(!isRedeem("http://keyruo.com/redeem"));
+  assert.ok(!isRedeem("https://keyruo.com/login"));
+});
+
+test("daily hook clicks once and never stores the code in receipts", async () => {
+  const { io, record, calls } = flow();
+  assert.equal((await runDaily(io, record, () => now)).outcome, "claimed");
+  assert.equal((await runDaily(io, record, () => now)).outcome, "done");
+  assert.deepEqual(calls, ["click", "redeem"]);
+  assert.ok(!JSON.stringify(record).includes(code));
+});
+
+test("a same-day bot response can be recovered without another click", async () => {
+  const { io, record, calls } = flow();
+  io.messages = async () => [{ at: now, text: message }];
+  assert.equal((await runDaily(io, record, () => now)).outcome, "claimed");
+  assert.deepEqual(calls, ["redeem"]);
+  assert.equal(findReward([{ at: now - 86400000, text: message }], now), null);
+  assert.throws(() => findReward([{ at: now, text: "签到成功！未知格式" }], now));
+});
+
+test("unknown redeem result and missing bot reply stop duplicate attempts", async () => {
+  for (const stage of ["wait", "redeem"]) {
+    const { io, record, calls } = flow();
+    io[stage] = async () => { throw new Error("timeout"); };
+    await assert.rejects(runDaily(io, record, () => now));
+    await assert.rejects(runDaily(io, record, () => now));
+    assert.deepEqual(calls, ["click"]);
+  }
+});
 
 const now = Date.now();
-const code = "AbCdEFgh1234567890";
+const code = "TestOnly".repeat(4);
 const message = `签到成功！+100 积分（连续 1 天）\n你的 100 积分兑换码：\n${code}\n登录 Keyruo 官网兑换`;
 
 test("parse verified bot success and allow same-day redemption recovery", () => {
@@ -38,7 +121,7 @@ test("dynamic models honor individual model window before provider-wide window",
   const previous = globalThis.fetch;
   globalThis.fetch = async url => new Response(JSON.stringify({ data: [{ id: "gpt-6.1-sol" }, { id: "gpt-6.3-astra" }] }), { status: 200 });
   try {
-    const result = await plugin.provider.models({ models: {} }, { auth: { key: "fake-only" } });
+    const result = await plugin.provider.models({ models: {}, contexts: { "*": 300000 } }, { auth: { key: "fake-only" } });
     assert.equal(result["gpt-6.1-sol"].limit.context, 300000);
     const configured = await plugin.provider.models({ contexts: { "gpt-6.1-sol": 1000000, "*": 300000 } }, { auth: { key: "fake-only" } });
     assert.equal(configured["gpt-6.1-sol"].limit.context, 1000000);
@@ -54,7 +137,7 @@ test("usage reads balance and concurrency without exposing account fields", asyn
     return new Response(JSON.stringify({ user: { email: "private@example.test", balance: 584.65, concurrency: 5 } }), { status: 200 });
   };
   try {
-    const result = await plugin.auth.usage(async () => ({ metadata: { websiteToken: "fake-test-token" } }));
+    const result = await plugin.auth.usage(async () => ({ metadata: { websiteToken: "offline-test-only" } }));
     assert.equal(result.balance, "$584.65");
     assert.equal(result.windows.find(row => row.name === "并发数").display, "5");
     assert.equal(JSON.stringify(result).includes("private@example.test"), false);
@@ -63,7 +146,7 @@ test("usage reads balance and concurrency without exposing account fields", asyn
 
 test("missing credentials fail closed; never initiate Telegram request", async () => {
   const plugin = await KeyruoPlugin({}, {});
-  const out = await plugin.auth.methods[0].authorize({});
+  const out = await plugin.auth.methods.find(m => m.type === "api").authorize({});
   assert.equal(out.type, "failed");
   assert.match(out.error, /api_id/);
 });

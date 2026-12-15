@@ -1,11 +1,12 @@
 {
   "name": "magpie-plugin-keyruo",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Magpie Keyruo provider with direct Telegram daily check-in and redeem",
   "type": "module",
   "main": "./index.mjs",
   "files": [
     "index.mjs",
+    "browser.mjs",
     "checkin.mjs",
     "contexts.mjs",
     "test.mjs",
@@ -32,12 +33,13 @@
     "node": ">=22"
   },
   "dependencies": {
+    "playwright-core": "1.66.0",
     "teleproto": "^1.237.0"
   },
   "magpie": {
     "name": "Keyruo",
     "summary": {
-      "zh": "Keyruo 模型供应商与 Telegram 每日签到兑换码获取。",
+      "zh": "浏览器登录 Keyruo、扫码关联 Telegram Web，支持签到兑换和余额查询；可选协议直连。",
       "en": "Keyruo model provider and Telegram daily check-in."
     },
     "maxConcurrency": 5,

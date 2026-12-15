@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { DEFAULT_OUTPUT, resolveContext, withSavedWindows } from "./contexts.mjs";
 import { parseReward } from "./checkin.mjs";
+import { browserMethod, webOperation } from "./browser.mjs";
+
+const browserAuth = auth => auth?.metadata?.webMode ? auth.metadata : auth?.webMode ? auth : null;
 
 const PROVIDER = "keyruo";
 const DEFAULT_GATEWAY = "https://api.keyruo.com/v1";
@@ -224,9 +227,11 @@ async function doCheckin(auth) {
 
 async function usage(getAuth) {
   const auth = await getAuth();
-  if (!auth?.metadata?.websiteToken) return { error: "未登录 Keyruo 网站账号", windows: [] };
+  const web = browserAuth(auth);
+  if (!web && !auth?.metadata?.websiteToken) return { error: "未登录 Keyruo 网站账号", windows: [] };
   try {
-    const user = await getProfile(auth.metadata.websiteToken);
+    const user = web ? await webOperation(web, false) : await getProfile(auth.metadata.websiteToken);
+    if (user.error) return user;
     const balance = Number(user.balance), concurrency = Number(user.concurrency);
     return { plan: "Keyruo", ...(Number.isFinite(balance) ? { balance: `$${balance.toFixed(2)}` } : {}), windows: [
       ...(Number.isFinite(balance) ? [{ name: "账户余额", balance, unit: "USD" }] : []),
@@ -251,7 +256,7 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
     auth: {
       provider: PROVIDER,
       icon: "🎁",
-      methods: [{ type: "api", label: "Keyruo 账号 + Telegram 机器人签到", prompts: [
+      methods: [browserMethod(gateway), { type: "api", label: "高级：Telegram 协议直连（手动配置）", prompts: [
         { type: "password", key: "apiKey", message: "Keyruo API Key（模型调用，已有 key 可留空）" },
         { type: "text", key: "email", message: "Keyruo 网站邮箱" },
         { type: "password", key: "websitePassword", message: "Keyruo 网站密码（首次登录后可留空复用保存会话）" },
@@ -262,14 +267,18 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
         { type: "password", key: "phoneCode", message: "Telegram 登录验证码（首轮留空）" },
         { type: "password", key: "telegramPassword", message: "Telegram 两步验证密码（如已启用）" },
       ], async authorize(values) { return authorize(values || {}); } }],
-      async checkin(getAuth) { return doCheckin(await getAuth()); },
+      async checkin(getAuth) {
+        const auth = await getAuth();
+        const web = browserAuth(auth);
+        return web ? webOperation(web, true) : doCheckin(auth);
+      },
       async usage(getAuth) { return usage(getAuth); },
     },
     provider: {
       id: PROVIDER,
       async models(provider, { auth, signal } = {}) {
         provider = withSavedWindows(provider, PROVIDER);
-        const key = auth?.key || auth?.apiKey;
+        const key = auth?.key || auth?.apiKey || (browserAuth(auth) && gateway === DEFAULT_GATEWAY ? auth?.access : undefined);
         if (!key) return provider.models;
         try {
           const result = await request(`${gateway}/models`, { token: key, signal });
