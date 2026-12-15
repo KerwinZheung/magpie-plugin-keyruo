@@ -17,30 +17,40 @@ function flow() {
 }
 
 test("first method has no form and authorizes site then bot without claiming", async () => {
-  const first = (await KeyruoPlugin()).auth.methods[0];
+  const methods = (await KeyruoPlugin()).auth.methods;
+  assert.equal(methods.length, 1);
+  const first = methods[0];
   assert.equal(first.type, "oauth");
   assert.equal(first.prompts?.length ?? 0, 0);
   const calls = [];
   const method = browserMethod("https://api.keyruo.com/v1", {
     key: () => "model-only",
-    open: async visible => ({ pages: () => [{}], newPage: async () => ({ bringToFront: async () => calls.push("front") }), close: async () => calls.push("close") }),
+    open: async visible => {
+      assert.equal(visible, true);
+      const tab = name => ({ goto: async url => { calls.push(url); }, bringToFront: async () => calls.push(name) });
+      return { pages: () => [tab("site-front")], newPage: async () => tab("tg-front"), close: async () => calls.push("close") };
+    },
     account: async () => { calls.push("web"); return "a".repeat(64); },
     bot: async () => { calls.push("bot"); return "12345"; },
   });
   const auth = await method.authorize();
   assert.equal(auth.method, "auto");
   assert.equal(auth.opened, true);
+  assert.deepEqual(calls, ["https://keyruo.com/redeem", "https://web.telegram.org/k/#@keyruobot", "site-front"]);
+  calls.length = 0;
   const result = await auth.callback();
   assert.equal(result.type, "success");
   assert.deepEqual(Object.keys(result.metadata).sort(), ["botPeer", "webAccount", "webMode"]);
-  assert.deepEqual(calls, ["web", "front", "bot", "close"]);
+  assert.deepEqual(calls, ["web", "tg-front", "bot", "close"]);
 });
 
 test("cancel, missing model key and unverified bot fail without exposing diagnostic details", async () => {
   const abort = new AbortController();
   abort.abort();
   let opened = 0;
-  const services = { key: () => "model-only", open: async () => { opened++; return { pages: () => [{}], newPage: async () => ({ bringToFront: async () => {} }), close: async () => {} }; }, account: async () => "a".repeat(64), bot: async () => { throw new Error("private details"); } };
+  const tab = { goto: async () => {}, bringToFront: async () => {} };
+  let verified = 0;
+  const services = { key: () => "model-only", open: async () => { opened++; return { pages: () => [tab], newPage: async () => tab, close: async () => {} }; }, account: async () => "a".repeat(64), bot: async () => { verified++; throw new Error("private details"); } };
   const cancel = await browserMethod("", services).authorize({}, { signal: abort.signal });
   assert.equal((await cancel.callback()).type, "failed");
   const missing = await browserMethod("", { ...services, key: () => "" }).authorize();
@@ -49,6 +59,20 @@ test("cancel, missing model key and unverified bot fail without exposing diagnos
   const result = await (await browserMethod("", services).authorize()).callback();
   assert.equal(result.type, "failed");
   assert.doesNotMatch(result.error, /private details/);
+  assert.equal(verified, 1);
+});
+
+test("a Telegram navigation failure reports the right site and closes the login window", async () => {
+  let closed = 0;
+  const tab = { goto: async () => {}, bringToFront: async () => {} };
+  const login = await browserMethod("", {
+    key: () => "model-only",
+    open: async () => ({ pages: () => [tab], newPage: async () => ({ goto: async () => { throw new Error("network"); } }), close: async () => { closed++; } }),
+  }).authorize();
+  const result = await login.callback();
+  assert.equal(result.type, "failed");
+  assert.match(result.error, /Telegram Web/);
+  assert.equal(closed, 1);
 });
 
 test("only the official web origins and correct pages are accepted", () => {
@@ -145,7 +169,7 @@ test("usage reads balance and concurrency without exposing account fields", asyn
 });
 
 test("missing credentials fail closed; never initiate Telegram request", async () => {
-  const plugin = await KeyruoPlugin({}, {});
+  const plugin = await KeyruoPlugin({}, { manualLogin: true });
   const out = await plugin.auth.methods.find(m => m.type === "api").authorize({});
   assert.equal(out.type, "failed");
   assert.match(out.error, /api_id/);

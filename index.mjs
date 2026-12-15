@@ -256,7 +256,7 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
     auth: {
       provider: PROVIDER,
       icon: "🎁",
-      methods: [browserMethod(gateway), { type: "api", label: "高级：Telegram 协议直连（手动配置）", prompts: [
+      methods: options.manualLogin !== true ? [browserMethod(gateway)] : [browserMethod(gateway), { type: "api", label: "高级：Telegram 协议直连（手动配置）", prompts: [
         { type: "password", key: "apiKey", message: "Keyruo API Key（模型调用，已有 key 可留空）" },
         { type: "text", key: "email", message: "Keyruo 网站邮箱" },
         { type: "password", key: "websitePassword", message: "Keyruo 网站密码（首次登录后可留空复用保存会话）" },

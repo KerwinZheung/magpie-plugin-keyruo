@@ -62,8 +62,8 @@ export function isTelegram(url) {
   return u.origin === 'https://web.telegram.org' && u.pathname === '/k/';
 }
 
-async function account(page, end, signal) {
-  await page.goto(REDEEM, { waitUntil: 'domcontentloaded', timeout: 30000 });
+async function account(page, end, signal, preloaded = false) {
+  if (!preloaded) await page.goto(REDEEM, { waitUntil: 'domcontentloaded', timeout: 30000 });
   let redirected = false;
   return until(page, end, async () => {
     const url = new URL(page.url());
@@ -101,8 +101,8 @@ async function activePeer(page) {
   return /^\d+$/.test(id || '') ? id : null;
 }
 
-async function botChat(page, end, signal, expected) {
-  await page.goto(BOT, { waitUntil: 'domcontentloaded', timeout: 30000 });
+async function botChat(page, end, signal, expected, preloaded = false) {
+  if (!preloaded) await page.goto(BOT, { waitUntil: 'domcontentloaded', timeout: 30000 });
   let redirected = false;
   const peer = await until(page, end, async () => {
     if (!isTelegram(page.url())) return;
@@ -227,31 +227,44 @@ function actions(site, tg, peer, id) {
 }
 
 export function browserMethod(gateway, services = {}) {
-  return { type: 'oauth', label: '浏览器登录 Keyruo + Telegram 扫码关联（推荐）',
+  return { type: 'oauth', label: '打开浏览器，关联 Keyruo 和 Telegram',
     async authorize(_values, { signal } = {}) {
       const key = (services.key || modelKey)(gateway);
-      const instructions = '请在专用浏览器完成 Keyruo 登录，再用手机扫描 Telegram Web 二维码。只做关联，不会签到或兑换。';
-      let ctx, error;
+      const instructions = '已打开 Keyruo 和 Telegram Web 两个标签页。请登录官网并扫码，关联时不会签到或兑换。';
+      let ctx, page, tg, error, closing, loaded;
+      const close = () => closing ??= ctx?.close().catch(() => {});
       try {
         check(key, '请先在 Magpie 的 Keyruo 供应商中配置官网模型 API Key，再使用浏览器关联。');
         signal?.throwIfAborted();
         ctx = await (services.open || openWindow)(true);
-      } catch (e) { error = detail(e); }
-      const close = () => ctx?.close().catch(() => {});
+        signal?.addEventListener('abort', close, { once: true });
+        signal?.throwIfAborted();
+        page = ctx.pages()[0] || await ctx.newPage();
+        tg = await ctx.newPage();
+        const navigate = async (tab, url, name) => {
+          try {
+            const response = await tab.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            if (response && response.status() >= 400) throw new Error();
+          } catch { throw new Notice(`${name} 页面打开失败，请检查网络后重试。`); }
+        };
+        loaded = Promise.all([navigate(page, REDEEM, 'Keyruo'), navigate(tg, BOT, 'Telegram Web')])
+          .then(() => null, e => detail(e));
+        await page.bringToFront();
+      } catch (e) { error = detail(e); await close(); }
+      const end = Date.now() + 300000;
       const timer = setTimeout(close, 305000);
       timer.unref?.();
-      signal?.addEventListener('abort', close, { once: true });
-      return { url: '', opened: true, method: 'auto', instructions: error || instructions,
+      return { url: '', opened: !error, method: 'auto', instructions: error || instructions,
         async callback(_code, { signal: next } = {}) {
           next?.addEventListener('abort', close, { once: true });
           try {
             if (error) return { type: 'failed', error };
-            const end = Date.now() + 300000;
-            const page = ctx.pages()[0] || await ctx.newPage();
-            const id = await (services.account || account)(page, end, next || signal);
-            const tg = await ctx.newPage();
+            next?.throwIfAborted();
+            const failure = await loaded;
+            if (failure) return { type: 'failed', error: failure };
+            const id = await (services.account || account)(page, end, next || signal, true);
             await tg.bringToFront();
-            const peer = await (services.bot || botChat)(tg, end, next || signal);
+            const peer = await (services.bot || botChat)(tg, end, next || signal, undefined, true);
             check(!signal?.aborted && !next?.aborted, '授权已取消。');
             return { type: 'success', access: key, refresh: '', expires: 0, accountId: 'keyruo-web-' + id.slice(0, 12), metadata: { webMode: true, webAccount: id, botPeer: peer } };
           } catch (e) { return { type: 'failed', error: detail(e) }; }
