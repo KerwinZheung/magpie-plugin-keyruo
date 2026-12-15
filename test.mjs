@@ -168,6 +168,12 @@ test("usage reads balance and concurrency without exposing account fields", asyn
   } finally { globalThis.fetch = previous; }
 });
 
+test("card rejects unknown actions and requires a linked web account", async () => {
+  const { auth } = await KeyruoPlugin();
+  await assert.rejects(auth.action(async () => null, null, { id: "other" }), /未知/);
+  await assert.rejects(auth.action(async () => null, null, { id: "daily-redeem" }), /关联/);
+});
+
 test("missing credentials fail closed; never initiate Telegram request", async () => {
   const plugin = await KeyruoPlugin({}, { manualLogin: true });
   const out = await plugin.auth.methods.find(m => m.type === "api").authorize({});

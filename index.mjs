@@ -225,6 +225,14 @@ async function doCheckin(auth) {
   }
 }
 
+const DAILY_ACTION = { id: "daily-redeem", label: "签到并兑换今日积分", confirm: "将获取今日签到码并提交到当前 Keyruo 账户，兑换后该码即失效。" };
+
+async function dailyCheckin(getAuth) {
+  const auth = await getAuth();
+  const web = browserAuth(auth);
+  return web ? webOperation(web, true) : doCheckin(auth);
+}
+
 async function usage(getAuth) {
   const auth = await getAuth();
   const web = browserAuth(auth);
@@ -233,7 +241,7 @@ async function usage(getAuth) {
     const user = web ? await webOperation(web, false) : await getProfile(auth.metadata.websiteToken);
     if (user.error) return user;
     const balance = Number(user.balance), concurrency = Number(user.concurrency);
-    return { plan: "Keyruo", ...(Number.isFinite(balance) ? { balance: `$${balance.toFixed(2)}` } : {}), windows: [
+    return { plan: "Keyruo", ...(web ? { actions: [DAILY_ACTION] } : {}), ...(Number.isFinite(balance) ? { balance: `$${balance.toFixed(2)}` } : {}), windows: [
       ...(Number.isFinite(balance) ? [{ name: "账户余额", balance, unit: "USD" }] : []),
       ...(Number.isFinite(concurrency) ? [{ name: "并发数", display: String(concurrency), aside: true }] : []),
       { name: "每日签到", display: "Telegram @keyruobot 自动签到并兑换", aside: true },
@@ -267,10 +275,14 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
         { type: "password", key: "phoneCode", message: "Telegram 登录验证码（首轮留空）" },
         { type: "password", key: "telegramPassword", message: "Telegram 两步验证密码（如已启用）" },
       ], async authorize(values) { return authorize(values || {}); } }],
-      async checkin(getAuth) {
+      checkin: dailyCheckin,
+      async action(getAuth, _provider, { id } = {}) {
+        if (id !== DAILY_ACTION.id) throw new Error("未知 Keyruo 操作");
         const auth = await getAuth();
-        const web = browserAuth(auth);
-        return web ? webOperation(web, true) : doCheckin(auth);
+        if (!browserAuth(auth)) throw new Error("请先关联 Keyruo 和 Telegram Web。");
+        const result = await dailyCheckin(async () => auth);
+        if (!["claimed", "done"].includes(result.outcome)) throw new Error(result.message);
+        return { message: result.message };
       },
       async usage(getAuth) { return usage(getAuth); },
     },
