@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { KeyruoPlugin } from "./index.mjs";
 import { parseReward } from "./checkin.mjs";
 import { browserMethod, isRedeem, isTelegram, runDaily, findReward } from "./browser.mjs";
@@ -138,6 +141,75 @@ test("Magpie plugin preserves existing provider settings and context", async () 
   assert.equal(config.provider.keyruo.api, "https://api.keyruo.com/v1");
   assert.equal(typeof plugin.auth.checkin, "function");
   assert.equal(typeof plugin.auth.usage, "function");
+});
+
+test("config hook updates stale model windows from provider-wide and per-model settings", async () => {
+  const plugin = await KeyruoPlugin({}, {});
+  const config = { provider: { keyruo: {
+    contexts: { "*": 300000, "gpt-6.1-sol": 1000000 },
+    models: {
+      "gpt-6.1-sol": { id: "gpt-6.1-sol", limit: { context: 200000, output: 64000 } },
+      "gpt-6.3-astra": { id: "gpt-6.3-astra", limit: { context: 200000 } },
+    },
+  } } };
+  await plugin.config(config);
+  assert.equal(config.provider.keyruo.models["gpt-6.1-sol"].limit.context, 1000000);
+  assert.equal(config.provider.keyruo.models["gpt-6.1-sol"].limit.output, 64000);
+  assert.equal(config.provider.keyruo.models["gpt-6.3-astra"].limit.context, 300000);
+});
+
+test("provider.models refreshes stale windows when no key or the vendor list fails", async () => {
+  const plugin = await KeyruoPlugin({}, {});
+  const oldModels = () => ({
+    "gpt-6.3-astra": { id: "gpt-6.3-astra", limit: { context: 200000, output: 32000 } },
+    "gpt-6.1-sol": { id: "gpt-6.1-sol", limit: { context: 200000, output: 32000 } },
+  });
+  const contexts = { "*": 300000, "gpt-6.1-sol": 1000000 };
+
+  const noKeyInput = { models: oldModels(), contexts };
+  const noKey = await plugin.provider.models(noKeyInput, { auth: {} });
+  assert.equal(noKey, noKeyInput.models, "fallback must keep the list identity for Magpie");
+  assert.equal(noKey["gpt-6.3-astra"].limit.context, 300000);
+  assert.equal(noKey["gpt-6.1-sol"].limit.context, 1000000);
+  assert.equal(noKey["gpt-6.3-astra"].limit.output, 32000);
+
+  const previous = globalThis.fetch;
+  globalThis.fetch = async () => new Response("upstream error", { status: 502 });
+  try {
+    const failedInput = { models: oldModels(), contexts };
+    const failed = await plugin.provider.models(failedInput, { auth: { key: "fake-only" } });
+    assert.equal(failed, failedInput.models, "failed refresh must keep the list identity for Magpie");
+    assert.equal(failed["gpt-6.3-astra"].limit.context, 300000);
+    assert.equal(failed["gpt-6.1-sol"].limit.context, 1000000);
+  } finally { globalThis.fetch = previous; }
+});
+
+test("saved provider contexts are read when the host omits them from the hook input", async () => {
+  const root = mkdtempSync(join(tmpdir(), "keyruo-context-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = root;
+  mkdirSync(join(root, "magpie"), { recursive: true });
+  writeFileSync(join(root, "magpie", "providers.json"), JSON.stringify({
+    providers: [{ id: "keyruo", contexts: { "*": 300000, "gpt-6.1-sol": 1000000 } }],
+  }));
+  try {
+    const plugin = await KeyruoPlugin({}, {});
+    const config = { provider: { keyruo: { models: { "gpt-6.3-astra": { id: "gpt-6.3-astra", limit: { context: 200000 } } } } } };
+    await plugin.config(config);
+    assert.equal(config.provider.keyruo.models["gpt-6.3-astra"].limit.context, 300000);
+
+    const input = { models: {
+      "gpt-6.3-astra": { id: "gpt-6.3-astra", limit: { context: 200000 } },
+      "gpt-6.1-sol": { id: "gpt-6.1-sol", limit: { context: 200000 } },
+    } };
+    const result = await plugin.provider.models(input, { auth: {} });
+    assert.equal(result, input.models);
+    assert.equal(result["gpt-6.3-astra"].limit.context, 300000);
+    assert.equal(result["gpt-6.1-sol"].limit.context, 1000000);
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("dynamic models honor individual model window before provider-wide window", async () => {

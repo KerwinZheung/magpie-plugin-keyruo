@@ -4,7 +4,7 @@ import { StringSession } from "teleproto/sessions";
 import { readFileSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { DEFAULT_OUTPUT, resolveContext, withSavedWindows } from "./contexts.mjs";
+import { DEFAULT_OUTPUT, applyContexts, resolveContext, withSavedWindows } from "./contexts.mjs";
 import { parseReward } from "./checkin.mjs";
 import { browserMethod, webOperation } from "./browser.mjs";
 
@@ -259,7 +259,8 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
       const provider = withSavedWindows(config.provider[PROVIDER] || {}, PROVIDER);
       const id = "gpt-6.3-astra";
       const fallback = { [id]: { id, name: "GPT-6.3 Astra", api: { id, url: gateway, npm: "@ai-sdk/openai-compatible" }, limit: { context: resolveContext(provider, id, id, limits), output: DEFAULT_OUTPUT }, reasoning: true, tool_call: true, modalities: { input: ["text", "image"], output: ["text"] } } };
-      config.provider[PROVIDER] = { ...provider, name: "Keyruo", npm: "@ai-sdk/openai-compatible", api: gateway, models: { ...fallback, ...(provider.models || {}) } };
+      const models = applyContexts(provider, { ...fallback, ...(provider.models || {}) }, limits);
+      config.provider[PROVIDER] = { ...provider, name: "Keyruo", npm: "@ai-sdk/openai-compatible", api: gateway, models };
     },
     auth: {
       provider: PROVIDER,
@@ -291,13 +292,14 @@ export const KeyruoPlugin = async (_input = {}, options = {}) => {
       async models(provider, { auth, signal } = {}) {
         provider = withSavedWindows(provider, PROVIDER);
         const key = auth?.key || auth?.apiKey || (browserAuth(auth) && gateway === DEFAULT_GATEWAY ? auth?.access : undefined);
-        if (!key) return provider.models;
+        const fallback = () => applyContexts(provider, provider.models, limits);
+        if (!key) return fallback();
         try {
           const result = await request(`${gateway}/models`, { token: key, signal });
-          if (!result.response.ok) return provider.models;
+          if (!result.response.ok) return fallback();
           const models = extractModels(result.data, gateway, provider, limits);
-          return Object.keys(models).length ? models : provider.models;
-        } catch { return provider.models; }
+          return Object.keys(models).length ? models : fallback();
+        } catch { return fallback(); }
       },
     },
   };

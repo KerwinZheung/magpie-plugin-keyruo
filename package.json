@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-keyruo",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Magpie Keyruo provider with direct Telegram daily check-in and redeem",
   "type": "module",
   "main": "./index.mjs",
