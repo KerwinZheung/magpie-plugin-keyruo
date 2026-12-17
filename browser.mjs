@@ -18,12 +18,18 @@ const detail = e => e instanceof Notice ? e.message : '浏览器已关闭、页�
 const check = (ok, message) => { if (!ok) throw new Notice(message); };
 
 // Reuse only the model key of the existing Keyruo provider on its official gateway.
-function modelKey(gateway) {
+export function modelKey(gateway) {
   if (gateway !== 'https://api.keyruo.com/v1') return '';
+  const dir = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'magpie');
   try {
-    const config = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'magpie', 'providers.json');
-    const p = JSON.parse(readFileSync(config, 'utf8')).providers.find(p => p.id === 'keyruo');
-    return p?.responses?.replace(/\/+$/, '') === gateway && typeof p.key === 'string' ? p.key.trim() : '';
+    const p = JSON.parse(readFileSync(join(dir, 'providers.json'), 'utf8')).providers?.find(p => p.id === 'keyruo');
+    const key = typeof p?.key === 'string' ? p.key.trim() : '';
+    if (key) return key;
+  } catch { /* fall through to the key saved with an earlier browser sign-in */ }
+  try {
+    const auths = JSON.parse(readFileSync(join(dir, 'plugin-auth.json'), 'utf8'));
+    const entry = Object.entries(auths).find(([id, value]) => id === 'keyruo' && value?.type === 'oauth' && typeof value.access === 'string' && value.access.trim());
+    return entry ? entry[1].access.trim() : '';
   } catch { return ''; }
 }
 
@@ -62,12 +68,13 @@ export function isTelegram(url) {
   return u.origin === 'https://web.telegram.org' && u.pathname === '/k/';
 }
 
-async function account(page, end, signal, preloaded = false) {
+async function account(page, end, signal, preloaded = false, allowLogin = false) {
   if (!preloaded) await page.goto(REDEEM, { waitUntil: 'domcontentloaded', timeout: 30000 });
   let redirected = false;
   return until(page, end, async () => {
     const url = new URL(page.url());
     if (url.origin !== 'https://keyruo.com') return;
+    if (!allowLogin && /^\/login\/?$/.test(url.pathname)) throw new Notice('Keyruo 网站登录已过期，请在 Magpie 重新登录 Keyruo 插件。');
     const menu = page.locator('button[aria-label="用户菜单"], button[aria-label="User menu" i]').first();
     if (!await menu.isVisible()) return;
     if (!isRedeem(url)) {
@@ -262,7 +269,7 @@ export function browserMethod(gateway, services = {}) {
             next?.throwIfAborted();
             const failure = await loaded;
             if (failure) return { type: 'failed', error: failure };
-            const id = await (services.account || account)(page, end, next || signal, true);
+            const id = await (services.account || account)(page, end, next || signal, true, true);
             await tg.bringToFront();
             const peer = await (services.bot || botChat)(tg, end, next || signal, undefined, true);
             check(!signal?.aborted && !next?.aborted, '授权已取消。');

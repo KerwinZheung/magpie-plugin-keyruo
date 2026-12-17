@@ -11,6 +11,7 @@ Magpie provider for Keyruo (`keyruo`) with direct Telegram user-client check-in 
 - Submits the one-time code to Keyruo's documented-by-site frontend route (`POST /api/v1/redeem`) and refreshes `/api/v1/auth/me`.
 - Stores an interrupted redemption locally so a failed redeem can be retried without doing another daily check-in.
 - Default model context is 200K. Magpie per-model and provider-wide context settings take precedence, including when an existing or cached model list is reused.
+- Keyruo website sessions expire periodically. When that happens, daily check-in reports that the Keyruo website login expired; run `magpie plugin login keyruo` again to refresh the browser session (Telegram Web usually stays signed in).
 
 ## Install and authorize
 

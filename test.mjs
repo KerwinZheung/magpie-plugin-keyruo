@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KeyruoPlugin } from "./index.mjs";
 import { parseReward } from "./checkin.mjs";
-import { browserMethod, isRedeem, isTelegram, runDaily, findReward } from "./browser.mjs";
+import { browserMethod, modelKey, isRedeem, isTelegram, runDaily, findReward } from "./browser.mjs";
 
 function flow() {
   const calls = [];
@@ -76,6 +76,27 @@ test("a Telegram navigation failure reports the right site and closes the login 
   assert.equal(result.type, "failed");
   assert.match(result.error, /Telegram Web/);
   assert.equal(closed, 1);
+});
+
+test("modelKey reads the current provider schema and falls back to a saved browser sign-in", () => {
+  const root = mkdtempSync(join(tmpdir(), "keyruo-key-"));
+  const previous = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = root;
+  mkdirSync(join(root, "magpie"), { recursive: true });
+  const write = (providers, auths) => {
+    writeFileSync(join(root, "magpie", "providers.json"), JSON.stringify({ providers }));
+    if (auths) writeFileSync(join(root, "magpie", "plugin-auth.json"), JSON.stringify(auths));
+  };
+  try {
+    write([{ id: "keyruo", key: "  current-key  " }]);
+    assert.equal(modelKey("https://api.keyruo.com/v1"), "current-key");
+    write([{ id: "keyruo", key: "" }], { keyruo: { type: "oauth", access: "  saved-key  " } });
+    assert.equal(modelKey("https://api.keyruo.com/v1"), "saved-key");
+    assert.equal(modelKey("https://example.test/v1"), "");
+  } finally {
+    if (previous === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("only the official web origins and correct pages are accepted", () => {
